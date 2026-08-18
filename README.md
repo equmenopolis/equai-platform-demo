@@ -86,13 +86,20 @@ per run.
 
 | Param | Default | Purpose |
 |---|---|---|
-| `userId` | `stress-<uuid>` | Identifier sent as `user_id`. Sanitised to `^[A-Za-z0-9._-]{1,100}$`; invalid input falls back to a generated id |
-| `scenario` | first entry in `DEMO_SCENARIOS` | Select a scenario by id, skipping the dropdown |
+| `userId` | `stress-<uuid>` | Identifier sent as `user_id`. Must match `^[A-Za-z0-9._-]{1,100}$`; invalid input falls back to a generated id |
+| `scenario` | `VITE_DEFAULT_SCENARIO_ID` | Sent verbatim as `scenario_id`. Any id valid in the target environment |
 | `autostart` | off | `autostart=1` creates the session on mount, no click needed |
 
 ```
 https://equai-stress-demo.web.app/?autostart=1&userId=vm03-conv07&scenario=develop/speaking-test-1
 ```
+
+Both fields are also **editable in the page** — pre-filled from the URL, so an
+engineer can adjust either one and click Start for a manual run without editing
+a URL. There is no scenario picker: the id is free text, so any scenario the
+environment has is reachable, not just a hardcoded few. Leaving the user id
+blank and clicking Start generates a fresh one and writes it into the field, so
+what actually ran is always visible.
 
 **Give every concurrent conversation a distinct `userId`.** langx-backend
 auto-creates unknown users, but its find-or-create is not transactional — two
@@ -109,9 +116,7 @@ baked into `dist/` — changing one requires a rebuild, not just a restart.
 | `VITE_EQU_AI_PLATFORM_API_KEY` | ✓ | `gm_…` | Bearer token. **Ships to the browser** |
 | `VITE_EQU_AI_PLATFORM_URL` | ✓ | `https://stg.api.equ.ai` | Platform base URL |
 | `VITE_LEARNER_WEBAPP_URL` | — | `https://develop-langx-learner-webapp-2aru7nyvta8n.web.app` | Overrides the origin of the platform-issued `conversation_url`, preserving its path and nonce |
-| `VITE_SCENARIO_ID_FREE_CONVERSATION` | — | `develop/con-school-10min-gemini-1` | Override the built-in scenario id |
-| `VITE_SCENARIO_ID_SPEAKING_TEST` | — | `develop/speaking-test-1` | ↑ |
-| `VITE_SCENARIO_ID_CAN_DO_LESSON` | — | `develop/S1_T1_about-me` | ↑ |
+| `VITE_DEFAULT_SCENARIO_ID` | — | `develop/speaking-test-1` | Pre-fills the Scenario id field and backs `?autostart=1` when no `?scenario=` is given. Falls back to `develop/con-school-10min-gemini-1` |
 
 `.env.develop` is loaded by `--mode develop`. Copy `.env.sample` to start.
 Neither `.env.develop` nor `.env.local` is committed.
@@ -161,18 +166,20 @@ iframe `src`** before trusting any message — see
 
 ## Scenarios
 
-Defined in `src/lib/scenarios.ts`. Scenario ids differ per environment, so each
-row resolves in this order: the env var, then the staging id (because
-`VITE_EQU_AI_PLATFORM_URL` is not production), then the production id.
+The app holds no scenario list. Whatever id is in the field (or `?scenario=`) is
+sent verbatim as `scenario_id`, so any scenario the target environment has is
+reachable. An unknown id comes back as a platform error in a toast.
 
-| Label | Staging id (used) | Production id | Env var | Produces assessment |
-|---|---|---|---|---|
-| Free conversation | `develop/con-school-10min-gemini-1` | `conversation-school-10min-6` | `VITE_SCENARIO_ID_FREE_CONVERSATION` | No |
-| Speaking test | `develop/speaking-test-1` | `speaking-test-2` | `VITE_SCENARIO_ID_SPEAKING_TEST` | Yes (not rendered here) |
-| Can-Do lesson | `develop/S1_T1_about-me` | `HS1_my-house1` | `VITE_SCENARIO_ID_CAN_DO_LESSON` | Yes (not rendered here) |
+Ids differ between environments — staging carries `develop/`-prefixed
+equivalents of the production ids. Known staging ids:
 
-The staging ids are what `?scenario=` must match — the dropdown and the table
-under it both show the resolved id.
+| Scenario | Staging id | Produces assessment |
+|---|---|---|
+| Free conversation | `develop/con-school-10min-gemini-1` | No |
+| Speaking test | `develop/speaking-test-1` | Yes (not rendered here) |
+| Can-Do lesson | `develop/S1_T1_about-me` | Yes (not rendered here) |
+
+This table is documentation, not configuration — nothing in the code reads it.
 
 ## Known limits
 
