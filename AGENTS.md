@@ -22,7 +22,7 @@ is checked against.
 ## Commands
 
 ```bash
-pnpm dev              # vite, http://localhost:5173
+pnpm dev              # vite, http://localhost:3000
 pnpm typecheck        # tsc
 pnpm build:develop    # tsc && vite build --mode develop
 pnpm preview          # serve dist/

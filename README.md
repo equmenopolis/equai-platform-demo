@@ -121,7 +121,7 @@ Neither `.env.develop` nor `.env.local` is committed.
 ```bash
 cp .env.sample .env.develop     # fill in the key
 pnpm install
-pnpm dev                        # http://localhost:5173
+pnpm dev                        # http://localhost:3000
 pnpm typecheck                  # tsc
 ```
 
