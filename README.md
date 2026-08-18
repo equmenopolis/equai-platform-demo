@@ -1,136 +1,190 @@
-# EQU AI Platform Demo
+# EQU AI Platform Demo — stress-test harness
 
-A minimal reference for integrating the EQU AI Platform: pick a scenario, run a conversation in an embedded iframe, and receive assessment results via webhook. Single Next.js 16 app — the API key stays server-side.
+A static React SPA that opens InteLLA conversations against langx-backend. Built to
+drive a **5000-concurrent-conversation stress test** from a fleet of VMs, all
+pointing at one URL.
 
-## Quick start
+There is no backend in this repository. The browser talks to the EQU AI Platform
+directly.
 
-**macOS / Linux**
-```bash
-cp .env.example .env.local       # fill in the platform values (see Environment variables)
-pnpm install
-brew install cloudflared          # one-time, see Webhook tunnel for alternatives
-pnpm dev:tunnel                   # http://localhost:3000
+> **Read [Security posture](#security-posture) before deploying.** This app ships an
+> API key inside its JavaScript bundle, deliberately. That is only acceptable with a
+> throwaway staging key that is rotated after the test.
+
+## Architecture
+
+```
+Browser (static files on Firebase Hosting)
+  │
+  ├─ POST https://stg.api.equ.ai/v1/sessions
+  │      Authorization: Bearer <VITE_EQU_AI_PLATFORM_API_KEY>
+  │      { scenario_id, user_id, dummy_intella: false }
+  │   ← { session: { id }, nonce, conversation_url }
+  │
+  └─ <iframe src={conversation_url}>  ── learner-webapp
+                  │
+                  └─ postMessage: SESSION_STARTED / SESSION_ENDED /
+                     SESSION_CANCELED / SESSION_ERROR / SESSION_REPORTING /
+                     SESSION_REPORTED   →  drives every UI state transition
 ```
 
-**Windows (PowerShell)**
-```powershell
-Copy-Item .env.example .env.local  # fill in the platform values (see Environment variables)
-pnpm install
-winget install Cloudflare.cloudflared  # one-time, see Webhook tunnel for alternatives
-pnpm dev:tunnel                        # http://localhost:3000
+No server, no webhook receiver, no SSE, no polling. The iframe's `postMessage`
+events are the only session signal.
+
+**Why no webhooks.** An earlier version of this demo ran a Next.js server whose job
+was to hold the API key, receive platform webhooks, and bridge them to the browser
+over SSE. For a stress test that server was pure overhead — it needed capacity
+planning of its own, and its webhook store was in-memory and capped. Since this
+harness does not display assessment results, the webhook path had no remaining
+purpose. It was removed along with the server.
+
+**What was given up.** Assessment results are not fetched or rendered. If you need
+them, `GET /v1/sessions/:id/results` returns the same payload the
+`assessment_completed` webhook carried (same `buildResultData` source), with an
+`isFinished` flag to poll on.
+
+## Security posture
+
+**The API key is compiled into the JavaScript bundle and is readable by anyone who
+loads the page.** This is a deliberate trade, not an oversight. A browser cannot
+hold a secret — any scheme to hide one ships its own defeat alongside it.
+
+Rules for operating this harness:
+
+1. **Use a dedicated key created only for the test run.** Never a shared key, never
+   a production key.
+2. **Staging only.** `VITE_EQU_AI_PLATFORM_URL` must point at `stg.api.equ.ai`.
+   This one is enforced, not just documented: `src/lib/platform.ts` refuses to
+   create a session when the resolved base URL is `https://api.equ.ai`, since
+   building against production would publish a production credential.
+3. **Rotate immediately after the run.** Revoke the key the moment the test ends.
+4. **Do not leave the site deployed** once testing is done. Hosting serves
+   `X-Robots-Tag: noindex, nofollow` so the site is at least not indexed while
+   it is up.
+
+An EQU platform API key is broadly scoped. Anyone who extracts it from the bundle
+can, against staging:
+
+| Endpoint | Exposure |
+|---|---|
+| `GET /v1/sessions` | List every session and `user_id` under the customer |
+| `GET /v1/sessions/:id/transcripts` | Read full conversation transcripts |
+| `GET /v1/sessions/:id/audios` | Retrieve session audio |
+| `POST /v1/webhooks` | Repoint webhook delivery to an attacker's URL |
+| `DELETE /v1/users/:userId/data` | **Irreversibly** delete user data |
+
+There is also no rate limiting on `POST /v1/sessions`, so a leaked key has no brake
+on session creation.
+
+If you ever need this app with a key that matters, put a server back in front of it
+— that is the only thing that actually works.
+
+## URL parameters
+
+The automation contract. Each VM drives one browser per conversation and sets these
+per run.
+
+| Param | Default | Purpose |
+|---|---|---|
+| `userId` | `stress-<uuid>` | Identifier sent as `user_id`. Sanitised to `^[A-Za-z0-9._-]{1,100}$`; invalid input falls back to a generated id |
+| `scenario` | first entry in `DEMO_SCENARIOS` | Select a scenario by id, skipping the dropdown |
+| `autostart` | off | `autostart=1` creates the session on mount, no click needed |
+
+```
+https://equai-stress-demo.web.app/?autostart=1&userId=vm03-conv07&scenario=develop/speaking-test-1
 ```
 
-`pnpm dev:tunnel` boots a Cloudflare quick tunnel, captures the public URL, and starts `next dev` with `WEBHOOK_BASE_URL` set to that URL so the platform webhook is registered automatically. Use plain `pnpm dev` if you only want to iterate on UI without webhook delivery.
+**Give every concurrent conversation a distinct `userId`.** langx-backend
+auto-creates unknown users, but its find-or-create is not transactional — two
+simultaneous first-time requests carrying the *same* id can collide on a unique
+constraint and return 500. Unique ids per conversation avoid this entirely.
 
 ## Environment variables
 
-Defined in `.env.local` (gitignored). The demo targets `https://api.equ.ai` by default and embeds the iframe at the `conversation_url` returned by the platform — partners only need to provide their API key.
+Vite only exposes variables prefixed `VITE_`. Values are read at **build** time and
+baked into `dist/` — changing one requires a rebuild, not just a restart.
 
 | Variable | Required | Example | Description |
 |---|---|---|---|
-| `EQU_AI_PLATFORM_API_KEY` | ✓ | `gm_…` | Bearer token from `platform.equ.ai` |
-| `WEBHOOK_BASE_URL` | auto¹ | `https://<tunnel-host>` | Public URL of this app. Webhook registration appends `/api/webhook` |
-| `WEBHOOK_SECRET` | — | _(leave blank)_ | Shared secret. Blank → a fresh one is generated per process at boot |
-| `DEV_EXTRA_ORIGINS` | — | `192.168.1.20:3000,demo.example.com` | Extra hostnames allowed to reach the dev server. See [Accessing the dev server from another device](#accessing-the-dev-server-from-another-device) |
+| `VITE_EQU_AI_PLATFORM_API_KEY` | ✓ | `gm_…` | Bearer token. **Ships to the browser** |
+| `VITE_EQU_AI_PLATFORM_URL` | ✓ | `https://stg.api.equ.ai` | Platform base URL |
+| `VITE_LEARNER_WEBAPP_URL` | — | `https://develop-langx-learner-webapp-2aru7nyvta8n.web.app` | Overrides the origin of the platform-issued `conversation_url`, preserving its path and nonce |
+| `VITE_SCENARIO_ID_FREE_CONVERSATION` | — | `develop/con-school-10min-gemini-1` | Override the built-in scenario id |
+| `VITE_SCENARIO_ID_SPEAKING_TEST` | — | `develop/speaking-test-1` | ↑ |
+| `VITE_SCENARIO_ID_CAN_DO_LESSON` | — | `develop/S1_T1_about-me` | ↑ |
 
-¹ `pnpm dev:tunnel` sets `WEBHOOK_BASE_URL` from cloudflared's published URL at startup, so it can be left blank in `.env.local` for that path. Set it explicitly only when you run plain `pnpm dev` against a tunnel you manage yourself, or when deploying.
+`.env.develop` is loaded by `--mode develop`. Copy `.env.sample` to start.
+Neither `.env.develop` nor `.env.local` is committed.
 
-`instrumentation.ts` re-registers the webhook against `WEBHOOK_BASE_URL` on every boot. Restart `pnpm dev` after editing `.env.local`.
-
-## Webhook tunnel
-
-The platform delivers `assessment_completed`, `session_ended`, and `session_error` events to `POST /api/webhook`. For local development that route needs to be reachable over HTTPS.
-
-**Recommended: `pnpm dev:tunnel`** spawns Cloudflare's quick tunnel, captures the `https://*.trycloudflare.com` URL, and starts `next dev` with `WEBHOOK_BASE_URL` already set. One command, Ctrl+C tears down both. Requires `cloudflared` installed (`brew install cloudflared` on macOS/Linux; `winget install Cloudflare.cloudflared` on Windows). No Cloudflare account needed.
-
-If you'd rather run the tunnel manually — for instance to use a stable hostname or ngrok — set `WEBHOOK_BASE_URL` yourself in `.env.local` and start the demo with `pnpm dev`:
+## Local development
 
 ```bash
-# Option A — Cloudflare quick tunnel, run in a separate terminal:
-cloudflared tunnel --url http://localhost:3000
-
-# Option B — ngrok (free account + authtoken):
-# macOS:
-brew install --cask ngrok
-# Windows (PowerShell):
-winget install ngrok.ngrok
-
-ngrok config add-authtoken <token-from-dashboard.ngrok.com>   # first time only
-ngrok http 3000
+cp .env.sample .env.develop     # fill in the key
+pnpm install
+pnpm dev                        # http://localhost:5173
+pnpm typecheck                  # tsc
 ```
 
-Copy the printed `https://…` URL into `.env.local` as `WEBHOOK_BASE_URL`, then run `pnpm dev`. The boot log line `[webhook] registered [...] -> <url>/api/webhook (secret …)` confirms the platform accepted the registration. Quick tunnels rotate URLs on each launch — restart `pnpm dev` after a tunnel restart so the new URL is re-registered.
+`pnpm dev` runs `vite --mode develop`, so dev and build read the same
+`.env.develop` — there is only ever one environment here.
 
-**Resilience:** if the browser's SSE connection to `/api/sse/[sessionId]` drops mid-wait (Turbopack hot reload, sleep, network blip), the demo automatically falls back to polling `/api/webhook/[sessionId]` every few seconds and resumes delivery once the payload lands. The stored result is never lost server-side; the UI just picks it up via poll instead of push.
+No tunnel required. Nothing needs to reach this machine from the internet.
 
-### Accessing the dev server from another device
+## Deployment
 
-Next.js blocks cross-origin requests to dev-only assets (HMR, JS chunks, RSC payloads) from any host other than `localhost`. If you open the demo through a tunnel — for partner demos, mobile/tablet QA, or remote review — and only the page header renders while the rest stays blank, that's this protection kicking in.
+Firebase Hosting, project `langx-develop`, site `equai-stress-demo` — separate from
+`equai-platform-develop`, which serves a different app.
 
-`next.config.ts` already whitelists the tunnel hosts the README documents (`*.trycloudflare.com` and every ngrok domain). For anything outside that — a LAN IP for on-device testing, a named Cloudflare tunnel with a custom domain, or a different tunnel service — set `DEV_EXTRA_ORIGINS` in `.env.local` to a comma-separated list of hostnames and restart `pnpm dev`.
+```bash
+pnpm build:develop                          # tsc && vite build --mode develop
+firebase deploy --only hosting:stress       # → https://equai-stress-demo.web.app
+```
+
+The build output in `dist/` is plain static files. Any static host works; Firebase
+is chosen to match how `langx-learner-webapp` already deploys.
+
+## Session lifecycle
+
+The parent listens on `window.message` and **validates `event.origin` against the
+iframe `src`** before trusting any message — see
+`src/components/EquAIPlatform/IntellaFrame.tsx`.
+
+| Type | Trigger | Effect |
+|---|---|---|
+| `SESSION_ID_ASSIGNED` | InteLLA assigns a session id | — |
+| `SESSION_STARTED` | Learner enters the active conversation | — |
+| `SESSION_ENDED` | Conversation completed normally | Close iframe, show end panel |
+| `SESSION_CANCELED` | Manual stop, or exit from a pre-conversation screen | Close iframe, show "ended early" |
+| `SESSION_ERROR` | Timeout or in-session platform error | Close iframe, show "ended early" |
+| `SESSION_REPORTING` | Learner opened the in-call problem report | Keep iframe open — it owns the lifecycle |
+| `SESSION_REPORTED` | Learner finished the report | Close iframe, show "ended early" |
 
 ## Scenarios
 
-Defined in `app/_lib/scenarios.ts`. Edit that file to swap in IDs supplied by your EQU contact.
+Defined in `src/lib/scenarios.ts`. Scenario ids differ per environment, so each
+row resolves in this order: the env var, then the staging id (because
+`VITE_EQU_AI_PLATFORM_URL` is not production), then the production id.
 
-| Label | Scenario ID | Produces results |
-|---|---|---|
-| Free conversation | `conversation-school-10min-6` | No |
-| Speaking test | `speaking-test-2` | CEFR |
-| Can-Do lesson | `HS1_my-house1` | Can-Do + review questions |
+| Label | Staging id (used) | Production id | Env var | Produces assessment |
+|---|---|---|---|---|
+| Free conversation | `develop/con-school-10min-gemini-1` | `conversation-school-10min-6` | `VITE_SCENARIO_ID_FREE_CONVERSATION` | No |
+| Speaking test | `develop/speaking-test-1` | `speaking-test-2` | `VITE_SCENARIO_ID_SPEAKING_TEST` | Yes (not rendered here) |
+| Can-Do lesson | `develop/S1_T1_about-me` | `HS1_my-house1` | `VITE_SCENARIO_ID_CAN_DO_LESSON` | Yes (not rendered here) |
 
-`producesResults: false` makes the demo treat the iframe's `SESSION_ENDED` postMessage as terminal, so a free-conversation user sees the "no analysis" panel immediately rather than waiting for a webhook that will never carry an assessment.
+The staging ids are what `?scenario=` must match — the dropdown and the table
+under it both show the resolved id.
 
-## Flow
+## Known limits
 
-1. User picks a scenario and clicks **Start Conversation** → `POST /api/sessions` proxies to the platform and returns `{ session, nonce, conversation_url }`.
-2. Demo embeds the `conversation_url` as an iframe.
-3. iframe emits `SESSION_STARTED`, then a terminal `SESSION_ENDED` (completed), `SESSION_CANCELED` (manual stop / early exit), or `SESSION_ERROR` (timeout or error) via `postMessage`; the demo tears down the iframe on any terminal event.
-4. Platform calls `POST /api/webhook` with `assessment_completed` (scored scenarios) or `session_ended` (always).
-5. Demo persists payloads in an in-memory store and fans them out to the browser via `GET /api/sse/[sessionId]`.
-6. Result panel renders CEFR (radar + accordion), Can-Do (raw JSON), and review questions (raw JSON), each shown only when its field is non-null.
-
-## API routes
-
-| Route | Description |
-|---|---|
-| `POST /api/sessions` | Creates a platform session and returns `{ session, nonce, conversation_url }`. Injects the API key server-side. |
-| `POST /api/webhook` | Platform → demo callback. Validates the `Authorization` header against the registered secret (constant-time compare). |
-| `GET /api/webhook/[sessionId]` | Polls the stored payload for a given session (404 until received). |
-| `GET /api/sse/[sessionId]` | Server-Sent Events stream that fans out webhook payloads to the browser. |
-
-## iframe postMessage events
-
-The parent listens to `window.message` and **must** validate `event.origin` against the iframe `src` (see `app/_components/EquAIPlatform/IntellaFrame.tsx`).
-
-| Type | Trigger |
-|---|---|
-| `SESSION_ID_ASSIGNED` | InteLLA assigns a session ID. |
-| `SESSION_STARTED` | User enters the active conversation. |
-| `SESSION_ENDED` | Conversation completed normally. |
-| `SESSION_CANCELED` | User manually stopped, or left on a pre-conversation screen (waiting / auth). No assessment follows. |
-| `SESSION_ERROR` | Timeout or in-session platform error. No assessment follows. |
-| `SESSION_REPORTING` | Learner opened the in-call problem report; the iframe stays open. |
-| `SESSION_REPORTED` | Learner finished the problem report. |
-
-## Scripts
-
-- `pnpm dev` — dev server (Turbopack)
-- `pnpm build` — production build (`output: "standalone"`)
-- `pnpm start` — serve production build
-- `pnpm lint` — ESLint
+- **InteLLA agent pool.** Each session reserves an agent. Whether the pool sustains
+  5000 concurrent reservations is unverified and is likely the real ceiling of the
+  test — confirm before the run.
+- **No rate limiting** on `POST /v1/sessions`.
+- **Non-transactional user auto-create** — see the `userId` note above.
+- **Results are not rendered.** By design; see [Architecture](#architecture).
 
 ## Stack
 
-Next.js 16 (App Router) · React 19 · Tailwind CSS 4 + shadcn/ui + Base UI · Framer Motion · Sonner · Zod.
+React 19 · Vite · Tailwind CSS 4 + shadcn/ui + Base UI · Framer Motion · Sonner · Zod
 
-See [`AGENTS.md`](./AGENTS.md) for Next.js 16 breaking-change notes.
-
-## Production hardening
-
-This repository is a reference demo and favours readability over hardening. Before shipping:
-
-- **Persist the webhook secret** across restarts; the demo regenerates a per-process secret on every boot when `WEBHOOK_SECRET` is blank.
-- **Replace the in-memory webhook store** (`app/api/_lib/sse-store.ts`) with a database — restarts and multi-instance deploys drop in-flight payloads.
-- **Use a stable tunnel hostname** (named Cloudflare tunnel, reserved ngrok domain, or a real public host) instead of free-tier rotating URLs.
-- **Set a real `user_id`** — the demo derives a deterministic per-API-key id in `app/api/_lib/sessions-repository.ts` (`stableUserId`); swap it for your authenticated user's identifier so the platform attributes each session to the right person. It's echoed in every webhook payload.
+Mirrors the toolchain of `langx-learner-webapp/apps/langx-frontend`.

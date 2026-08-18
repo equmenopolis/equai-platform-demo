@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "default": "langx-develop",
+    "develop": "langx-develop"
+  },
+  "targets": {
+    "langx-develop": {
+      "hosting": {
+        "stress": ["equai-stress-demo"]
+      }
+    }
+  }
+}
