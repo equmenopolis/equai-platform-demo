@@ -90,6 +90,12 @@ Defined in `app/_lib/scenarios.ts`. Edit that file to swap in IDs supplied by yo
 5. Demo persists payloads in an in-memory store and fans them out to the browser via `GET /api/sse/[sessionId]`.
 6. Result panel renders CEFR (radar + accordion), Can-Do (raw JSON), and review questions (raw JSON), each shown only when its field is non-null.
 
+## Maintenance mode
+
+While the platform is under maintenance every partner endpoint answers `503` with `{ "status": "SERVICE_UNAVAILABLE", "errorMessage": "…" }` instead of the usual payload. `POST /api/sessions` recognises that envelope, keeps the status and the platform's own message, and the UI renders a dedicated maintenance panel rather than the error toast used for real failures — a bare `503` from a proxy or load balancer is *not* treated as maintenance. Boot-time webhook registration detects the same response and skips, so the app has to be restarted once maintenance ends for callbacks to be registered again.
+
+Branch on the `SERVICE_UNAVAILABLE` status, never on the message text — see `app/api/_lib/sessions-repository.ts`, `app/_hooks/useSession.ts` and `app/_components/EquAIPlatform/Maintenance.tsx`.
+
 ## API routes
 
 | Route | Description |

@@ -5,12 +5,13 @@ import { Loader2 } from "lucide-react";
 import { startTransition, useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AssessmentResult, WebhookPayload } from "@/app/_dtos";
-import useSession from "@/app/_hooks/useSession";
+import useSession, { MaintenanceError } from "@/app/_hooks/useSession";
 import { useLoading } from "@/app/_hooks/useLoading";
 import useWebhookSSE from "@/app/_hooks/useWebhookSSE";
 import type { DemoScenario } from "@/app/_lib/scenarios";
 import { Button } from "@/app/_components/ui/button";
 import IntellaFrame from "./IntellaFrame";
+import Maintenance from "./Maintenance";
 import Result, { type EndReason } from "./Result";
 import Scenario from "./Scenario";
 
@@ -30,6 +31,7 @@ export const EquAIPlatform = ({ scenarios }: Props) => {
   const [endReason, setEndReason] = useState<EndReason | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [src, setSrc] = useState<string | null>(null);
+  const [maintenance, setMaintenance] = useState<string | null>(null);
 
   // Pinned to the scenario in flight so the webhook handler doesn't follow
   // dropdown changes mid-session.
@@ -60,9 +62,6 @@ export const EquAIPlatform = ({ scenarios }: Props) => {
   const handleWebhookEvent = useCallback((payload: WebhookPayload) => {
     if (payload.type === "assessment_completed") {
       startTransition(() => {
-        // Close the iframe as a fallback: if the iframe never posted its
-        // terminal SESSION_* message, the result would stay hidden behind the
-        // still-open frame (showResult requires src to be null).
         setSrc(null);
         setResult(payload.data);
         setEndReason(null);
@@ -90,12 +89,8 @@ export const EquAIPlatform = ({ scenarios }: Props) => {
     }
 
     if (payload.type === "session_ended") {
-      // The report flow owns the lifecycle — wait for SESSION_REPORTED instead.
       if (reportingRef.current) return;
       startTransition(() => {
-        // Fallback close: the iframe's SESSION_ENDED postMessage is the fast
-        // path, but if it never arrives the platform's terminal webhook still
-        // tears the frame down so the host doesn't hang with it open.
         setSrc(null);
         if (!activeScenarioRef.current.producesResults) {
           setEndReason("no-analysis");
@@ -111,6 +106,7 @@ export const EquAIPlatform = ({ scenarios }: Props) => {
     setResult(null);
     setEndReason(null);
     setSessionId(null);
+    setMaintenance(null);
     activeScenarioRef.current = chosenScenario;
     endedEarlyFromIframeRef.current = false;
     clearReportingState();
@@ -123,6 +119,10 @@ export const EquAIPlatform = ({ scenarios }: Props) => {
         setSessionId(response.session.id);
       },
       (error) => {
+        if (error instanceof MaintenanceError) {
+          setMaintenance(error.message);
+          return;
+        }
         toast.error(error instanceof Error ? error.message : String(error));
       },
     );
@@ -189,6 +189,9 @@ export const EquAIPlatform = ({ scenarios }: Props) => {
             )}
             Start Conversation
           </Button>
+          <AnimatePresence>
+            {maintenance && <Maintenance message={maintenance} />}
+          </AnimatePresence>
           <AnimatePresence>
             {src && (
               <IntellaFrame

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { ApiResponse } from "@/app/_dtos";
+import { MAINTENANCE_STATUS, type ApiResponse } from "@/app/_dtos";
 
 export class AppError extends Error {
   constructor(
@@ -15,7 +15,10 @@ export class AppError extends Error {
 export function errorToResponse(err: unknown): NextResponse<ApiResponse> {
   if (err instanceof AppError) {
     return NextResponse.json<ApiResponse>(
-      { status: "ERROR", errorMessage: err.message },
+      {
+        status: err.code === MAINTENANCE_STATUS ? MAINTENANCE_STATUS : "ERROR",
+        errorMessage: err.message,
+      },
       { status: err.status },
     );
   }

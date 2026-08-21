@@ -54,6 +54,13 @@ export async function registerWebhook(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(PLATFORM_FETCH_TIMEOUT_MS),
     });
+    if (response.status === 503) {
+      console.warn(
+        "[webhook] registration skipped: platform under maintenance - restart the app once it ends",
+      );
+      return;
+    }
+
     const json: EquApiResponse = await response.json();
 
     if (response.ok && json.status === "OK") {

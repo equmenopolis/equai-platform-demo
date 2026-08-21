@@ -3,8 +3,10 @@ export type ApiResponseOk<T = unknown> = {
   result: T;
 };
 
+export const MAINTENANCE_STATUS = "SERVICE_UNAVAILABLE";
+
 export type ApiResponseError = {
-  status: "ERROR";
+  status: "ERROR" | typeof MAINTENANCE_STATUS;
   errorMessage: string;
 };
 

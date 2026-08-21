@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import type {
-  CreateSessionRequestSchema,
-  CreateSessionResponse,
-  EquApiResponse,
+import {
+  MAINTENANCE_STATUS,
+  type CreateSessionRequestSchema,
+  type CreateSessionResponse,
+  type EquApiResponse,
 } from "@/app/_dtos";
 import { AppError } from "./app-error";
 import {
@@ -14,6 +15,8 @@ import {
 
 // Default timeout for outbound HTTP requests to the EQU AI Platform.
 const PLATFORM_FETCH_TIMEOUT_MS = 10_000;
+
+const MAINTENANCE_MESSAGE = "The platform is under maintenance.";
 
 export class SessionsRepository {
   private readonly apiKey = PLATFORM_API_KEY;
@@ -59,15 +62,26 @@ export class SessionsRepository {
       }),
       signal: AbortSignal.timeout(PLATFORM_FETCH_TIMEOUT_MS),
     });
-    const res: EquApiResponse<CreateSessionResponse> = await response.json();
-    if (res.status === "OK" && res.result) {
+    const res = (await response
+      .json()
+      .catch(() => null)) as EquApiResponse<CreateSessionResponse> | null;
+
+    if (response.status === 503 && res?.status === MAINTENANCE_STATUS) {
+      throw new AppError(
+        res.errorMessage || MAINTENANCE_MESSAGE,
+        MAINTENANCE_STATUS,
+        503,
+      );
+    }
+
+    if (res?.status === "OK" && res.result) {
       return {
         ...res.result,
         conversation_url: resolveConversationUrl(res.result.conversation_url),
       };
     }
     throw new AppError(
-      res.errorMessage || "Failed to create session",
+      res?.errorMessage || "Failed to create session",
       "FAILED_TO_CREATE_SESSION",
       response.status,
     );
